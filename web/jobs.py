@@ -205,8 +205,14 @@ class Runner:
                 pipe.refine_image(int(args["shot"]), int(args["candidate"]), str(args["instruction"]))
             elif job["kind"] == "compose":
                 bgm = project.root / args["bgm"] if args.get("bgm") else None
+                logo = None
+                if args.get("logo") and project.state.get("logo") and (project.root / project.state["logo"]).exists():
+                    from videogen.compose import LogoSpec
+                    lg = args["logo"]
+                    logo = LogoSpec(project.root / project.state["logo"], lg["pos"], float(lg["size"]), float(lg["opacity"]),
+                                    lg["mode"], float(lg["secs"]))
                 pipe.run_compose(str(bgm) if bgm else None, tts=bool(args.get("tts")), voice=args.get("voice"),
-                                 burn_subs=bool(args.get("burn_subs")), transition=float(args.get("transition") or 0))
+                                 burn_subs=bool(args.get("burn_subs")), transition=float(args.get("transition") or 0), logo=logo)
             elif job["kind"] == "export":
                 pipe.export_ratio(str(args["ratio"]))
         except Cancelled as e:

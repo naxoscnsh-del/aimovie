@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import cost as costmod
-from .compose import compose, effective_lengths, probe_duration, segment_overlap
+from .compose import LogoSpec, compose, effective_lengths, fit_image, probe_duration, segment_overlap
 from .config import Settings
 from .http import download as http_download
 from .models import Seedance, Seedream, TTSError, VideoTaskFailed, VolcTTS
@@ -101,6 +101,26 @@ class Project:
 
     def path(self, rel: str | None) -> Path | None:
         return self.root / rel if rel else None
+
+    def add_ref(self, src: str) -> None:
+        refs = self.state["brief"]["refs"]
+        if len(refs) >= 4:
+            raise StageError("参考图最多 4 张，请先删除一张")
+        (self.root / "refs").mkdir(exist_ok=True)
+        n = 1
+        while any(Path(r).stem == f"ref{n}" for r in refs):
+            n += 1
+        dst = self.root / "refs" / f"ref{n}{Path(src).suffix.lower() or '.png'}"
+        shutil.copy(src, dst)
+        refs.append(str(dst.relative_to(self.root)))
+        self.save()
+
+    def remove_ref(self, index: int) -> None:
+        refs = self.state["brief"]["refs"]
+        if not 1 <= index <= len(refs):
+            raise StageError("没有这张参考图")
+        (self.root / refs.pop(index - 1)).unlink(missing_ok=True)
+        self.save()
 
     @property
     def refs(self) -> list[str]:
@@ -331,6 +351,27 @@ class Pipeline:
         self.log(f"已生成候选 {len(st['candidates'])}，点选即可使用")
         return rel
 
+    def add_uploaded_image(self, shot_index: int, src: str, select: bool = True) -> str:
+        """用户自己的图作为这一镜的候选（不调用模型、不花钱），默认直接选中。画面按项目画幅适配。"""
+        shot = next((s for s in self.p.script["shots"] if s["index"] == shot_index), None)
+        if not shot:
+            raise StageError(f"没有第 {shot_index} 镜")
+        st = self.p.shot_state(shot["id"])
+        if len(st["candidates"]) >= 12:
+            raise StageError("这一镜候选图已有 12 张，请先重出这一镜")
+        (self.p.root / "images").mkdir(exist_ok=True)
+        rel = f"images/{shot['id']}_{uuid.uuid4().hex[:4]}_u{len(st['candidates']) + 1}.png"
+        fit_image(Path(src), self.p.root / rel, self.p.state["brief"]["ratio"])
+        st["candidates"].append(rel)
+        st.setdefault("uploaded", {})[rel] = True
+        if st["status"] in ("pending", "failed"):
+            st["status"] = "image_ready"
+        self.p.save()
+        self.log(f"第 {shot_index} 镜：已加入你上传的图片（候选 {len(st['candidates'])}）")
+        if select:
+            self.select({shot_index: len(st["candidates"])})
+        return rel
+
     # ---- 阶段 3：选图 ----
     def select(self, choices: dict[int, int] | None = None, auto: bool = False) -> None:
         """choices: {镜头序号: 候选序号(从1开始)}"""
@@ -488,7 +529,7 @@ class Pipeline:
         return tracks
 
     def run_compose(self, bgm: str | None = None, tts: bool = False, voice: str | None = None,
-                    burn_subs: bool = False, transition: float = 0.0) -> Path:
+                    burn_subs: bool = False, transition: float = 0.0, logo: LogoSpec | None = None) -> Path:
         shots = self.p.script["shots"]
         missing = [s["index"] for s in shots if not self.p.shot_state(s["id"])["video"]]
         if missing:
@@ -513,7 +554,7 @@ class Pipeline:
             self._check_stop()
             out = compose(clips, [s["narration"] for s in shots], self.p.state["brief"]["ratio"],
                           self.p.root / name, Path(bgm) if bgm else None, narration=narr, burn_subs=burn_subs,
-                          transition=transition)
+                          transition=transition, logo=logo)
         except Exception:
             self._set_status("shot_review")
             raise
@@ -530,7 +571,7 @@ class Pipeline:
         self.p.state["final"] = name
         self.p.state["final_meta"] = {"tts": bool(narr), "bgm": bool(bgm), "voice": (voice or self.s.tts_voice) if narr else None,
                                       "burn_subs": burn_subs, "transition": transition,
-                                      "tts_error": tts_error}
+                                      "tts_error": tts_error, "logo": bool(logo)}
         self._set_status("done")
         self.log(f"成片已生成：{name}" + ("（含旁白配音）" if narr else ""))
         return out

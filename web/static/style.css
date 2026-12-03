@@ -192,3 +192,11 @@ code { background: #eef3fa; padding: 1px 5px; border-radius: 4px; font-size: 13p
 .set-row:first-of-type { border-top: 0; }
 .set-input input:not([type=checkbox]), .set-input select { width: 100%; }
 @media (max-width: 760px) { .set-row { grid-template-columns: 1fr; } }
+
+/* 用户图片 */
+.upload-btn { display: inline-block; padding: 6px 12px; border: 1px dashed var(--accent); color: var(--accent); border-radius: 8px; cursor: pointer; font-size: 13px; }
+.upload-btn.off { opacity: .5; pointer-events: none; }
+.ref-item { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.ref-item img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.logo-prev { height: 40px; max-width: 120px; object-fit: contain; background: repeating-conic-gradient(#e5e7eb 0 25%, #fff 0 50%) 0 0 / 12px 12px; border-radius: 4px; }
+.cand .tag.mine { background: var(--accent); top: 28px; }

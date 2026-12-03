@@ -349,10 +349,38 @@ const ImagesTab = {
       catch (e) { fail(e); }
     }
     const failed = computed(() => props.p.shots.filter((s) => s.state.status === "failed").map((s) => s.index));
-    return { edits, allSel, anyCand, unselected, pick, refine, saveAsset, ratioCss, S_STATUS, failed };
+    const upBusy = ref(false);
+    async function uploadShot(s, ev) {
+      const f = ev.target.files[0]; ev.target.value = "";
+      if (!f) return;
+      const fd = new FormData(); fd.set("image", f);
+      upBusy.value = true;
+      try { emit("update", await api(`/api/projects/${props.p.id}/shots/${s.index}/upload`, { method: "POST", form: fd })); toast(`第 ${s.index} 镜已使用你的图片`); }
+      catch (e) { fail(e); }
+      upBusy.value = false;
+    }
+    async function addRef(ev) {
+      const f = ev.target.files[0]; ev.target.value = "";
+      if (!f) return;
+      const fd = new FormData(); fd.set("image", f);
+      try { emit("update", await api(`/api/projects/${props.p.id}/refs`, { method: "POST", form: fd })); toast("参考图已添加，之后新出的图会参考它"); }
+      catch (e) { fail(e); }
+    }
+    async function delRef(n) {
+      if (!confirm("删除这张参考图？已出的图不受影响。")) return;
+      try { emit("update", await api(`/api/projects/${props.p.id}/refs/${n}`, { method: "DELETE" })); } catch (e) { fail(e); }
+    }
+    return { edits, allSel, anyCand, unselected, pick, refine, saveAsset, ratioCss, S_STATUS, failed, upBusy, uploadShot, addRef, delRef };
   },
   template: `<div v-if="!p.shots.length" class="panel empty">先完成脚本</div>
     <div v-else>
+      <div class="panel stack"><h2>参考图</h2>
+        <div class="muted small">角色、产品、风格参考，Seedream 出图时会参考它们（AI 重新绘制，细节不保证一致）。要让图片原样出现在画面里，请在下面每个镜头里「上传我的图片」。</div>
+        <div class="row" style="flex-wrap:wrap;gap:10px;align-items:flex-end">
+          <div v-for="(u, i) in p.brief.refs" :key="u" class="ref-item"><img :src="u" alt="参考图"><button class="ghost small" :disabled="busy" @click="delRef(i + 1)">删除</button></div>
+          <label v-if="p.brief.refs.length < 4" class="upload-btn"><input type="file" accept="image/png,image/jpeg,image/webp" hidden :disabled="busy" @change="addRef">＋ 添加参考图</label>
+          <span v-if="!p.brief.refs.length" class="muted small">暂无</span></div>
+      </div>
       <div v-for="s in p.shots" :key="s.id" class="shot">
         <div class="shot-head"><span class="num">{{ s.index }}</span><strong class="grow">{{ s.description || '（无简述）' }}</strong>
           <Badge :map="S_STATUS" :value="s.state.status" />
@@ -365,10 +393,14 @@ const ImagesTab = {
             <button v-for="(u, i) in s.state.candidates" :key="u" class="cand" :class="{ on: s.state.selected === i + 1 }"
               :style="{ aspectRatio: ratioCss(p.ratio) }" :disabled="busy" @click="pick(s, i + 1)"
               :title="s.state.refined && s.state.refined[i] ? '修改：' + s.state.refined[i] : '候选 ' + (i + 1)">
-              <img :src="u" loading="lazy" :alt="'候选 ' + (i + 1)"><span v-if="s.state.refined && s.state.refined[i]" class="tag">改</span></button>
+              <img :src="u" loading="lazy" :alt="'候选 ' + (i + 1)"><span v-if="s.state.refined && s.state.refined[i]" class="tag">改</span>
+              <span v-if="s.state.uploaded && s.state.uploaded[i]" class="tag mine">我的</span></button>
           </template>
           <div v-else class="placeholder" :style="{ aspectRatio: ratioCss(p.ratio) }">{{ s.state.status === 'imaging' ? '出图中…' : '未出图' }}</div>
         </div>
+        <div class="row" style="margin-top:8px"><label class="upload-btn" :class="{ off: busy || upBusy }"><input type="file" accept="image/png,image/jpeg,image/webp" hidden
+          :disabled="busy || upBusy" @change="uploadShot(s, $event)">{{ upBusy ? '上传中…' : '上传我的图片作为这一镜' }}</label>
+          <span class="muted small">不调用模型、不花钱；画幅不符时模糊填充，图片本身不裁切。</span></div>
         <div v-if="s.state.selected" class="row" style="margin-top:10px">
           <div class="grow"><input type="text" v-model="edits[s.id]" @keydown.enter="refine(s)" :disabled="busy"
             placeholder="例如：人物换成侧脸、背景加一盏暖色吊灯、去掉桌上的杯子"></div>
@@ -434,9 +466,22 @@ const FinalTab = {
     const bgm = ref(null);
     const metaText = computed(() => meta.value ? [meta.value.tts ? `旁白配音（${meta.value.voice}）` : "无配音",
       meta.value.bgm ? "含 BGM" : "无 BGM", meta.value.burn_subs ? "字幕已烧录" : "软字幕",
-      meta.value.transition ? "淡入淡出转场" : "硬切"].join(" · ") + (meta.value.tts_error ? `（配音失败，已退回字幕：${meta.value.tts_error}）` : "") : "");
+      meta.value.transition ? "淡入淡出转场" : "硬切"].join(" · ") + (meta.value.logo ? " · 含 logo" : "") + (meta.value.tts_error ? `（配音失败，已退回字幕：${meta.value.tts_error}）` : "") : "");
+    const lg = reactive({ on: !!props.p.logo, pos: "br", size: 15, opacity: 100, mode: "all", secs: 3 });
+    const logoFile = ref(null);
+    async function uploadLogo() {
+      const f = logoFile.value && logoFile.value.files[0];
+      if (!f) return toast("先选择 logo 图片（建议透明背景 PNG）", true);
+      const fd = new FormData(); fd.set("logo", f);
+      try { emit("update", await api(`/api/projects/${props.p.id}/logo`, { method: "POST", form: fd })); lg.on = true; logoFile.value.value = ""; toast("logo 已上传"); }
+      catch (e) { fail(e); }
+    }
+    async function removeLogo() {
+      try { emit("update", await api(`/api/projects/${props.p.id}/logo`, { method: "DELETE" })); lg.on = false; } catch (e) { fail(e); }
+    }
     const compose = () => emit("job", "compose", { bgm: props.p.has_bgm, tts: opt.tts, voice: opt.voice.trim(),
-      burn_subs: opt.burn, transition: opt.fade ? 0.5 : 0 });
+      burn_subs: opt.burn, transition: opt.fade ? 0.5 : 0,
+      logo: props.p.logo && lg.on ? { pos: lg.pos, size: lg.size, opacity: lg.opacity / 100, mode: lg.mode, secs: lg.secs } : null });
     async function upload() {
       const f = bgm.value && bgm.value.files[0];
       if (!f) return toast("先选择音频文件", true);
@@ -445,7 +490,7 @@ const FinalTab = {
       catch (e) { fail(e); }
     }
     const pkgUrl = computed(() => `${BASE}/api/projects/${props.p.id}/package`);
-    return { meta, hasNarr, allVid, opt, others, bgm, metaText, compose, upload, pkgUrl, cfg: store.cfg };
+    return { meta, hasNarr, allVid, opt, others, bgm, metaText, compose, upload, pkgUrl, lg, logoFile, uploadLogo, removeLogo, cfg: store.cfg };
   },
   template: `<div>
     <div class="panel">
@@ -473,6 +518,24 @@ const FinalTab = {
           <button :disabled="busy" @click="upload">上传</button></div>
           <div class="muted small" style="margin-top:4px">{{ p.has_bgm ? '已上传，合成时混入（有配音时自动压低）' : '未上传' }}</div></div>
       </div>
+    </div>
+    <div class="panel stack"><h2>Logo / 水印</h2>
+      <div class="muted small">合成时把你的 logo 原样叠到画面上，不经过 AI，不会变形。建议用透明背景的 PNG。</div>
+      <div class="row"><img v-if="p.logo" :src="p.logo" alt="logo" class="logo-prev">
+        <input type="file" ref="logoFile" accept="image/png,image/jpeg,image/webp" style="max-width:240px">
+        <button :disabled="busy" @click="uploadLogo">{{ p.logo ? '更换' : '上传' }}</button>
+        <button v-if="p.logo" class="ghost" :disabled="busy" @click="removeLogo">删除</button></div>
+      <template v-if="p.logo">
+        <label class="check"><input type="checkbox" v-model="lg.on" :disabled="busy">合成时加入 logo</label>
+        <div class="grid2" v-if="lg.on">
+          <div><label>位置</label><select v-model="lg.pos"><option value="tl">左上</option><option value="tr">右上</option>
+            <option value="bl">左下</option><option value="br">右下</option><option value="center">居中</option></select></div>
+          <div><label>显示</label><select v-model="lg.mode"><option value="all">全程</option><option value="start">仅开头</option><option value="end">仅结尾</option></select></div>
+          <div><label>大小（占画面宽度 {{ lg.size }}%）</label><input type="range" min="5" max="60" v-model.number="lg.size"></div>
+          <div><label>不透明度 {{ lg.opacity }}%</label><input type="range" min="10" max="100" step="5" v-model.number="lg.opacity"></div>
+          <div v-if="lg.mode !== 'all'"><label>持续秒数</label><input type="number" min="0.5" max="30" step="0.5" v-model.number="lg.secs"></div>
+        </div>
+      </template>
     </div>
     <div v-if="p.final" class="panel stack"><h2>导出其他画幅</h2>
       <div class="muted small">不重新生成：原画面完整保留，空白处模糊填充。</div>

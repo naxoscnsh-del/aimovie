@@ -13,7 +13,7 @@ from pathlib import Path
 
 NAME_RE = re.compile(r"^[\w一-鿿.-]{1,32}$")
 ROLES = {"admin", "member"}
-ASSET_KINDS = ["角色", "产品", "场景", "风格"]
+ASSET_KINDS = ["角色", "产品", "场景", "风格", "标志"]
 
 
 class TeamError(ValueError):

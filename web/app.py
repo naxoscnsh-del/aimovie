@@ -10,6 +10,7 @@ import hashlib
 import binascii
 import json
 import logging
+import subprocess
 import os
 import re
 import threading
@@ -39,6 +40,7 @@ from videogen.script import ScriptError
 
 from .jobs import JobStore, ProjectBusy, Runner, default_factory
 from videogen import settings_schema as sch
+from videogen.compose import LOGO_MODES, LOGO_POS
 from .cleanup import start_daily
 from .portal import PortalAuth, PortalConfig, PortalDenied, PortalError
 from .oidc import OIDC, SESSION_COOKIE, STATE_COOKIE, OIDCConfig, OIDCError
@@ -263,6 +265,7 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
             return out
         out["brief"] = {**st["brief"], "refs": [furl(p, r) for r in st["brief"]["refs"]]}
         out["has_bgm"] = bool(st.get("bgm"))
+        out["logo"] = furl(p, st.get("logo"))
         out["final_meta"] = st.get("final_meta")
         out["exports"] = {r: furl(p, f) for r, f in (st.get("exports") or {}).items()}
         last = store.latest(st["id"])
@@ -278,6 +281,7 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
                     "status": ss["status"], "error": ss["error"], "image_stale": ss.get("image_stale", False),
                     "candidates": [furl(p, c) for c in ss["candidates"]], "selected": ss["selected"],
                     "refined": [(ss.get("refined") or {}).get(c, {}).get("instruction") for c in ss["candidates"]],
+                    "uploaded": [bool((ss.get("uploaded") or {}).get(c)) for c in ss["candidates"]],
                     "video": furl(p, ss["video"]), "tasks": len(ss["tasks"])}})
             est = costmod.estimate(s, len(sc["shots"]), sum(x["duration"] for x in sc["shots"]))
             out["estimate"] = {"total_usd": round(est.total_usd, 2), "priced": est.priced,
@@ -536,6 +540,94 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
         except ValueError as e:
             return err(str(e))
 
+    # ---------- 用户自己的图：镜头首帧 / 参考图 / logo ----------
+    def _guard(fn):
+        async def wrapper(req: Request):
+            try:
+                return await fn(req)
+            except LookupError:
+                return err("项目不存在", 404)
+            except PermissionError as e:
+                return err(str(e), 403)
+            except ProjectBusy as e:
+                return err(str(e), 409)
+            except (StageError, ValueError, TypeError, subprocess.CalledProcessError) as e:
+                return err(str(e) if not isinstance(e, subprocess.CalledProcessError) else "图片处理失败，请换一张图试试")
+        return wrapper
+
+    async def _image_from_form(form, p: Project, field: str, tmp: str, stem: str) -> Path:
+        """取表单里的图片：上传文件，或素材库 asset_id。"""
+        f = form.get(field)
+        if getattr(f, "filename", None):
+            return await save_upload(f, Path(tmp), IMAGE_EXT, stem)
+        if form.get("asset_id"):
+            a_ = team.get_asset(int(form.get("asset_id")))
+            if not a_:
+                raise ValueError("素材不存在")
+            return team.library / a_["file"]
+        raise ValueError("请选择图片文件")
+
+    @_guard
+    async def upload_shot_image(req: Request):
+        p = load(req.path_params["pid"])
+        ensure_edit(req, p)
+        ensure_idle(p.state["id"])
+        idx = int(req.path_params["idx"])
+        form = await req.form()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = await _image_from_form(form, p, "image", tmp, "shot")
+            await run_in_threadpool(Pipeline(s, p, log=lambda _l: None).add_uploaded_image, idx, str(src),
+                                    str(form.get("select", "1")) != "0")
+        if p.state["status"] in ("script_review", "image_review") and all(
+                p.shot_state(x["id"])["selected"] for x in p.script["shots"]):
+            p.state["status"] = "image_selected"
+            p.save()
+        return JSONResponse(view(p, req=req))
+
+    @_guard
+    async def add_ref(req: Request):
+        p = load(req.path_params["pid"])
+        ensure_edit(req, p)
+        ensure_idle(p.state["id"])
+        form = await req.form()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = await _image_from_form(form, p, "image", tmp, "ref")
+            p.add_ref(str(src))
+        return JSONResponse(view(p, req=req))
+
+    @_guard
+    async def delete_ref(req: Request):
+        p = load(req.path_params["pid"])
+        ensure_edit(req, p)
+        ensure_idle(p.state["id"])
+        p.remove_ref(int(req.path_params["n"]))
+        return JSONResponse(view(p, req=req))
+
+    @_guard
+    async def set_logo(req: Request):
+        p = load(req.path_params["pid"])
+        ensure_edit(req, p)
+        form = await req.form()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = await _image_from_form(form, p, "logo", tmp, "logo")
+            old = p.state.get("logo")
+            dest = p.root / f"logo{src.suffix.lower()}"
+            shutil.copy(src, dest)
+        if old and old != dest.name:
+            (p.root / old).unlink(missing_ok=True)
+        p.state["logo"] = dest.name
+        p.save()
+        return JSONResponse(view(p, req=req))
+
+    @_guard
+    async def delete_logo(req: Request):
+        p = load(req.path_params["pid"])
+        ensure_edit(req, p)
+        if p.state.get("logo"):
+            (p.root / p.state.pop("logo")).unlink(missing_ok=True)
+            p.save()
+        return JSONResponse(view(p, req=req))
+
     async def create_job(req: Request):
         pid = req.path_params["pid"]
         try:
@@ -578,6 +670,21 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
                     return err("转场时长需在 0–1.5 秒")
                 if body.get("bgm") and p.state.get("bgm"):
                     args["bgm"] = p.state["bgm"]
+                lg = body.get("logo")
+                if lg:
+                    if not p.state.get("logo"):
+                        return err("还没有上传 logo")
+                    try:
+                        spec = {"pos": str(lg.get("pos", "br")), "size": float(lg.get("size", 15)),
+                                "opacity": float(lg.get("opacity", 1)), "mode": str(lg.get("mode", "all")),
+                                "secs": float(lg.get("secs", 3))}
+                    except (TypeError, ValueError, AttributeError):
+                        return err("logo 参数不正确")
+                    if spec["pos"] not in LOGO_POS or spec["mode"] not in LOGO_MODES:
+                        return err("logo 位置或显示方式不正确")
+                    if not (3 <= spec["size"] <= 60 and 0.1 <= spec["opacity"] <= 1 and 0.5 <= spec["secs"] <= 30):
+                        return err("logo 大小需 3–60%，透明度 0.1–1，时长 0.5–30 秒")
+                    args["logo"] = spec
                 if body.get("tts"):
                     if not (s.tts_enabled or s.demo_mode):
                         return err("服务器未配置 TTS，无法配音")
@@ -1101,6 +1208,11 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
         Route("/api/projects/{pid}/script", put_script, methods=["PUT"]),
         Route("/api/projects/{pid}/select", select, methods=["POST"]),
         Route("/api/projects/{pid}/bgm", upload_bgm, methods=["POST"]),
+        Route("/api/projects/{pid}/shots/{idx:int}/upload", upload_shot_image, methods=["POST"]),
+        Route("/api/projects/{pid}/refs", add_ref, methods=["POST"]),
+        Route("/api/projects/{pid}/refs/{n:int}", delete_ref, methods=["DELETE"]),
+        Route("/api/projects/{pid}/logo", set_logo, methods=["POST"]),
+        Route("/api/projects/{pid}/logo", delete_logo, methods=["DELETE"]),
         Route("/api/projects/{pid}/jobs", create_job, methods=["POST"]),
         Route("/api/jobs/{jid:int}", get_job),
         Route("/api/jobs/{jid:int}/cancel", cancel_job, methods=["POST"]),

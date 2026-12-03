@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 OUT_SIZES = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960),
@@ -25,6 +26,15 @@ def reframe(src: Path, dest: Path, ratio: str) -> Path:
     _run(["ffmpeg", "-y", "-i", str(src), "-filter_complex", vf, "-map", "[v]", "-map", "0:a?",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy",
           "-movflags", "+faststart", str(dest)])
+    return dest
+
+
+def fit_image(src: Path, dest: Path, ratio: str) -> Path:
+    """把用户上传的图适配到项目画幅（输出 PNG）：画面完整保留，空白处用同图放大模糊填充，不裁切产品/logo。"""
+    w, h = (x * 2 for x in OUT_SIZES.get(ratio, (1280, 720)))
+    vf = (f"split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=30:3[bg];"
+          f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]")
+    _run(["ffmpeg", "-y", "-i", str(src), "-filter_complex", vf, "-map", "[v]", "-frames:v", "1", str(dest)])
     return dest
 
 
@@ -108,10 +118,39 @@ def write_srt(segments: list[tuple[float, str]], dest: Path) -> bool:
     return bool(n)
 
 
+@dataclass
+class LogoSpec:
+    path: Path
+    pos: str = "br"          # tl tr bl br center
+    size: float = 15.0       # 占画面宽度的百分比
+    opacity: float = 1.0
+    mode: str = "all"        # all 全程 / start 开头 / end 结尾
+    secs: float = 3.0        # start/end 模式的持续秒数
+
+
+LOGO_POS = ("tl", "tr", "bl", "br", "center")
+LOGO_MODES = ("all", "start", "end")
+
+
+def logo_filters(spec: LogoSpec, idx: int, base: str, w: int, total: float) -> list[str]:
+    """返回把 logo 叠到 base 流上的滤镜（输出标签 [vout]）。logo 不经过 AI，像素原样叠加。"""
+    lw = max(16, int(w * spec.size / 100) // 2 * 2)
+    m = max(8, int(w * 0.03))
+    xy = {"tl": f"{m}:{m}", "tr": f"main_w-overlay_w-{m}:{m}", "bl": f"{m}:main_h-overlay_h-{m}",
+          "br": f"main_w-overlay_w-{m}:main_h-overlay_h-{m}", "center": "(main_w-overlay_w)/2:(main_h-overlay_h)/2"}[spec.pos]
+    enable = ""
+    if spec.mode == "start":
+        enable = f":enable='between(t,0,{spec.secs:.2f})'"
+    elif spec.mode == "end":
+        enable = f":enable='between(t,{max(0.0, total - spec.secs):.2f},{total + 1:.2f})'"
+    return [f"[{idx}:v]format=rgba,scale={lw}:-1,colorchannelmixer=aa={spec.opacity:.2f}[lg]",
+            f"{base}[lg]overlay={xy}{enable}[vout]"]
+
+
 def compose(clips: list[Path], narrations: list[str], ratio: str, out: Path,
             bgm: Path | None = None, fps: int = 24,
             narration: list[tuple[float, Path]] | None = None, burn_subs: bool = False,
-            transition: float = 0.0) -> Path:
+            transition: float = 0.0, logo: "LogoSpec | None" = None) -> Path:
     """narration: [(起始秒, 配音文件)]，按镜头起点放置；有配音时 BGM 自动压低。"""
     narration = narration or []
     work = out.parent / "_compose"
@@ -167,10 +206,17 @@ def compose(clips: list[Path], narrations: list[str], ratio: str, out: Path,
         cmd += ["-i", str(srt)]
         sub_idx = k
     vcodec = ["-c:v", "copy"]
-    if burn_subs and has_subs:  # 字幕画进画面（各平台都能看到）；同时仍保留软字幕轨
+    vbase = "[0:v]"
+    burn = bool(burn_subs and has_subs)
+    if burn:  # 字幕画进画面（各平台都能看到）；同时仍保留软字幕轨
         ass = work / "subs.ass"
         write_ass(list(zip(segs, narrations)), ass, w, h)
-        filters.append(f"[0:v]ass={_escape_filter_path(ass)}[vout]")
+        filters.append(f"[0:v]ass={_escape_filter_path(ass)}{'[vs]' if logo else '[vout]'}")
+        vbase = "[vs]"
+    if logo:
+        cmd += ["-i", str(logo.path)]
+        filters += logo_filters(logo, k + (1 if sub_idx is not None else 0), vbase, w, total)  # 输入顺序：…字幕、logo
+    if burn or logo:
         cmd += ["-map", "[vout]"]
         vcodec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
     else:
