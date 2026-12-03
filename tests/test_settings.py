@@ -93,3 +93,13 @@ def test_settings_admin_only(tmp_path):
     c.cookies.set("ni_portal", "opaque")
     assert c.get("/movie/api/settings").status_code == 403
     assert c.put("/movie/api/settings", json={"values": {"budget_usd": 1}}).status_code == 403
+
+
+def test_clear_secret(tmp_path):
+    c = TestClient(app_for(tmp_path))
+    assert c.put("/api/settings", json={"values": {"tts_appid": "newapp", "tts_token": "newtoken1"}}).status_code == 200
+    assert c.put("/api/settings", json={"clear": ["tts_appid"]}).status_code == 400  # 只清一个，另一个还在
+    assert c.put("/api/settings", json={"clear": ["tts_appid", "tts_token"]}).status_code == 200
+    assert c.get("/api/config").json()["tts"]["enabled"] is False
+    c2 = TestClient(app_for(tmp_path))  # 重启后仍是清空状态
+    assert c2.get("/api/config").json()["tts"]["enabled"] is False

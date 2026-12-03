@@ -24,7 +24,7 @@ from . import cost as costmod
 from .compose import compose, effective_lengths, probe_duration, segment_overlap
 from .config import Settings
 from .http import download as http_download
-from .models import Seedance, Seedream, VideoTaskFailed, VolcTTS
+from .models import Seedance, Seedream, TTSError, VideoTaskFailed, VolcTTS
 from .script import compose_image_prompt, generate_script, script_cost_cny, validate_script
 
 Log = Callable[[str], None]
@@ -498,12 +498,18 @@ class Pipeline:
         self._set_status("rendering")
         clips = [self.p.path(self.p.shot_state(s["id"])["video"]) for s in shots]
         name = f"final_{uuid.uuid4().hex[:4]}.mp4"
+        tts_error = ""
         try:
             narr = []
             if tts and any(s["narration"].strip() for s in shots):
                 lengths = [probe_duration(c) for c in clips]
                 lengths = effective_lengths(lengths, segment_overlap(lengths, transition))
-                narr = self._narration_audio(shots, lengths, voice)
+                try:
+                    narr = self._narration_audio(shots, lengths, voice)
+                except TTSError as e:  # 配音失败不拖垮成片：退回只有字幕，并把原因留给页面
+                    tts_error = str(e)
+                    narr = []
+                    self.log(f"⚠ 配音失败，成片先只带字幕：{e}")
             self._check_stop()
             out = compose(clips, [s["narration"] for s in shots], self.p.state["brief"]["ratio"],
                           self.p.root / name, Path(bgm) if bgm else None, narration=narr, burn_subs=burn_subs,
@@ -523,7 +529,8 @@ class Pipeline:
         self.p.state["exports"] = {}
         self.p.state["final"] = name
         self.p.state["final_meta"] = {"tts": bool(narr), "bgm": bool(bgm), "voice": (voice or self.s.tts_voice) if narr else None,
-                                      "burn_subs": burn_subs, "transition": transition}
+                                      "burn_subs": burn_subs, "transition": transition,
+                                      "tts_error": tts_error}
         self._set_status("done")
         self.log(f"成片已生成：{name}" + ("（含旁白配音）" if narr else ""))
         return out

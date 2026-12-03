@@ -124,6 +124,41 @@ class VolcTTS:
         self.session = session or requests.Session()
 
     def synthesize(self, text: str, voice: str | None = None, speed: float = 1.0) -> bytes:
+        if self.s.tts_api == "v3":
+            return self._synthesize_v3(text, voice, speed)
+        return self._synthesize_v1(text, voice, speed)
+
+    def _synthesize_v3(self, text: str, voice: str | None, speed: float) -> bytes:
+        """V3 HTTP 单向流式：响应是逐行 JSON，每行 {code, data(base64 音频片段)}，结束行 code=20000000。"""
+        import json as _json
+        import uuid
+        body = {"user": {"uid": "ai-video"},
+                "req_params": {"text": text, "speaker": voice or self.s.tts_voice,
+                               "audio_params": {"format": "mp3", "sample_rate": 24000,
+                                                "speech_rate": int(round((speed - 1.0) * 100))}}}
+        headers = {"X-Api-App-Id": self.s.tts_appid, "X-Api-Access-Key": self.s.tts_token,
+                   "X-Api-Resource-Id": self.s.tts_resource_id, "X-Api-Request-Id": str(uuid.uuid4()),
+                   "Content-Type": "application/json"}
+        resp = self.session.post(self.s.tts_url_v3, json=body, headers=headers, timeout=60, stream=True)
+        chunks, last = [], None
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            try:
+                d = _json.loads(line)
+            except ValueError:
+                raise TTSError(f"TTS(V3) 返回非 JSON（HTTP {resp.status_code}）：{line[:80]!r}") from None
+            last = d
+            code = d.get("code", 0)
+            if code not in (0, 20000000):
+                raise TTSError(f"TTS(V3) 失败：code={code} {d.get('message') or d.get('Message')}")
+            if d.get("data"):
+                chunks.append(base64.b64decode(d["data"]))
+        if not chunks:
+            raise TTSError(f"TTS(V3) 没有返回音频（HTTP {resp.status_code}）：{last}")
+        return b"".join(chunks)
+
+    def _synthesize_v1(self, text: str, voice: str | None, speed: float) -> bytes:
         import uuid
         body = {
             "app": {"appid": self.s.tts_appid, "token": "access_token", "cluster": self.s.tts_cluster},

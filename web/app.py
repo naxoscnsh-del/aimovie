@@ -189,7 +189,7 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
     good: dict = {}
     for k, o in team.settings_all().items():  # 页面保存过的设置叠在 .env 之上
         try:
-            good[k] = sch.parse(sch.BY_KEY[k], o["value"])
+            good[k] = "" if (k in sch.SECRET_KEYS and o["value"] == "") else sch.parse(sch.BY_KEY[k], o["value"])
         except (KeyError, ValueError) as e:
             logging.getLogger("aimovie.settings").warning("忽略无效的页面设置 %s：%s", k, e)
     sch.apply(s, good)
@@ -885,7 +885,7 @@ def create_app(settings: Settings | None = None, data_dir: Path | None = None,
             return err("只有管理员可以修改参数", 403)
         body = await req.json()
         raw, reset = body.get("values") or {}, [k for k in (body.get("reset") or []) if k in sch.BY_KEY]
-        parsed: dict = {}
+        parsed: dict = {k: "" for k in (body.get("clear") or []) if k in sch.SECRET_KEYS}  # 清空密钥
         try:
             for k, v in raw.items():
                 f = sch.BY_KEY.get(k)

@@ -80,6 +80,9 @@ class Settings:
     tts_cluster: str = "volcano_tts"
     tts_voice: str = "zh_female_wanqudashu_moon_bigtts"
     tts_url: str = "https://openspeech.bytedance.com/api/v1/tts"
+    tts_api: str = "v1"                      # v1 = /api/v1/tts（cluster）；v3 = /api/v3/tts/unidirectional（Resource ID）
+    tts_resource_id: str = "seed-tts-2.0"    # 仅 v3
+    tts_url_v3: str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 
     @property
     def tts_enabled(self) -> bool:
@@ -124,6 +127,9 @@ class Settings:
             tts_cluster=env("TTS_CLUSTER", cls.tts_cluster),
             tts_voice=env("TTS_VOICE", cls.tts_voice),
             tts_url=env("TTS_URL", cls.tts_url),
+            tts_api=env("TTS_API", "v1").lower(),
+            tts_resource_id=env("TTS_RESOURCE_ID", cls.tts_resource_id),
+            tts_url_v3=env("TTS_URL_V3", cls.tts_url_v3),
             demo_mode=env("DEMO_MODE", "").lower() in ("1", "true", "yes"),
             candidates_per_shot=_i("CANDIDATES_PER_SHOT", 2),
             max_parallel_videos=_i("MAX_PARALLEL_VIDEOS", 3),

@@ -38,7 +38,8 @@ FIELDS: list[Field_] = [
     F("tts_token", "语音合成 Token", "接口与密钥", "secret", "与 AppID 一起配置才会启用配音"),
     F("deepseek_base_url", "DeepSeek 接口地址", "接口与密钥", "url"),
     F("ark_base_url", "方舟接口地址", "接口与密钥", "url", "Key 会发往这个地址，只改成可信的官方或自建网关"),
-    F("tts_url", "语音合成接口地址", "接口与密钥", "url"),
+    F("tts_url", "语音合成地址（V1）", "接口与密钥", "url"),
+    F("tts_url_v3", "语音合成地址（V3）", "接口与密钥", "url"),
     # ---- 模型 ----
     F("deepseek_model", "脚本模型", "模型", "text", "例如 deepseek-chat", pattern=r"[A-Za-z0-9_.:/-]{2,100}"),
     F("seedream_model", "出图模型", "模型", "text", "模型名或接入点 ID（ep- 开头）", pattern=r"[A-Za-z0-9_.:/-]{2,100}"),
@@ -48,8 +49,10 @@ FIELDS: list[Field_] = [
       choices=("adaptive", "9:16", "16:9", "1:1", "3:4", "4:3", "21:9")),
     F("seedance_durations", "视频单段时长", "模型", "ints", "模型允许的秒数，逗号分隔；分镜时长会吸附到最近的值。Seedance 2.0 支持 4–15 秒", unit="秒"),
     F("seedance_generate_audio", "视频自带音轨", "模型", "bool", "成片合成时会丢掉模型自带音轨，默认关闭更省时间和费用"),
-    F("tts_voice", "默认旁白音色", "模型", "text", "voice_type", pattern=r"[A-Za-z0-9_.-]{2,64}"),
-    F("tts_cluster", "语音合成 cluster", "模型", "text", pattern=r"[A-Za-z0-9_.-]{2,64}"),
+    F("tts_api", "语音合成接口版本", "模型", "choice", "V1：/api/v1/tts，用 cluster；V3：/api/v3/tts/unidirectional，用 Resource ID。须与控制台开通的服务一致", choices=("v1", "v3")),
+    F("tts_voice", "默认旁白音色", "模型", "text", "voice_type / speaker，须是该应用已授权的音色", pattern=r"[A-Za-z0-9_.-]{2,64}"),
+    F("tts_cluster", "语音合成 cluster（V1）", "模型", "text", "V1 才用，如 volcano_tts", pattern=r"[A-Za-z0-9_.-]{2,64}"),
+    F("tts_resource_id", "语音合成 Resource ID（V3）", "模型", "text", "V3 才用，如 seed-tts-2.0（豆包语音合成 2.0）、seed-tts-1.0", pattern=r"[A-Za-z0-9_.-]{2,64}"),
     # ---- 生成行为 ----
     F("candidates_per_shot", "每镜候选图数", "生成行为", "int", "越多越能挑，但出图费用线性增加", lo=1, hi=4),
     F("max_parallel_videos", "视频并发数", "生成行为", "int", "同时提交给方舟的视频任务数，受账号并发限额约束", lo=1, hi=8),
